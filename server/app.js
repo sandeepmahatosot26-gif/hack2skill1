@@ -1,3 +1,5 @@
+const fs = require('fs');
+const path = require('path');
 const express = require('express');
 const cors = require('cors');
 const { GeminiService } = require('./services/geminiService');
@@ -57,6 +59,16 @@ function createApp({ geminiService = new GeminiService() } = {}) {
       message: 'API route not found.',
     });
   });
+
+  // Serve built frontend in production (single unified server)
+  const distDir = path.resolve(__dirname, '../dist');
+  const distIndex = path.join(distDir, 'index.html');
+  if (fs.existsSync(distIndex)) {
+    app.use(express.static(distDir));
+    app.get(/^(?!\/api).*/, (req, res) => {
+      res.sendFile(distIndex);
+    });
+  }
 
   // Global error handler
   app.use((err, req, res, next) => {

@@ -1,6 +1,6 @@
 # SocraticLab — AI-Powered Interactive Learning Companion
 
-An AI-powered Interactive Learning Companion (**Teach, Don't Tell**) built with **React (Vite + Tailwind CSS)**, **Node.js + Express**, **MongoDB (Mongoose)**, and the **Google Gemini API** (`@google/genai`).
+An AI-powered Interactive Learning Companion (**Teach, Don't Tell**) built as a single unified **React (Vite + Tailwind CSS) + Node.js/Express + MongoDB (Mongoose) + Google Gemini API** (`@google/genai`) application.
 
 ## Features & Pedagogical Rules
 
@@ -9,11 +9,11 @@ An AI-powered Interactive Learning Companion (**Teach, Don't Tell**) built with 
 - **Max 2 progressive hints per run** (`HINT_1` for first mid & comparison → `HINT_2` for narrowing the remaining range).
 - **Max 1 neutral clarifying question per run** (`CLARIFY` — zero clues or partial answers; does not lower understanding level).
 - **Show Solution:** Reveals the official worked solution, counts as the current turn, and ends the run.
-- **3 Understanding Labels:** `Demonstrated Understanding`, `Developing`, `Getting Started` — enforced by backend state, never trusted blindly from AI output.
+- **3 Understanding Labels:** `Demonstrated Understanding`, `Developing`, `Getting Started` — enforced by server state, never trusted blindly from AI output.
 - **1 Personalised Next Step:** Grounded in the Concept Card (including the absent-target extension when mastery is demonstrated).
-- **Prompt-Injection & API Security:** Learner input is isolated as untrusted data; API keys remain strictly server-side in `backend/.env`.
+- **Prompt-Injection & API Security:** Learner input is isolated as untrusted data; API keys remain strictly server-side in `.env`.
 
-## Environment Variables (`backend/.env`)
+## Environment Variables (`.env`)
 
 ```env
 GEMINI_API_KEY=your_api_key
@@ -26,32 +26,23 @@ CORS_ORIGIN=http://localhost:5173
 
 ## Setup & Running Locally
 
-### 1. Backend
 ```bash
-cd backend
 cp .env.example .env
-# Edit backend/.env and set GEMINI_API_KEY
+# Edit .env and set GEMINI_API_KEY
 npm install
 npm run dev
 ```
-The backend listens on `http://localhost:5001`.
 
-### 2. Frontend
+- Development UI: `http://localhost:5173` (Vite proxies `/api/*` to `http://localhost:5001`).
+- Production single-server mode:
+  ```bash
+  npm run build
+  npm start
+  ```
+  Serves both the API and built frontend at `http://localhost:5001`.
+
+## Testing
+
 ```bash
-cd frontend
-npm install
-npm run dev
-```
-Open `http://localhost:5173` (Vite proxies `/api/*` requests to `http://localhost:5001`).
-
-## Testing & Production Build
-
-```bash
-# Backend automated test suite (14 tests)
-cd backend
 npm test
-
-# Frontend production build
-cd frontend
-npm run build
 ```
