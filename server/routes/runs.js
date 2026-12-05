@@ -221,11 +221,14 @@ function createRunsRouter(geminiService) {
     });
   });
 
-  // List recent runs for Learner Dashboard
+  // List recent runs for Learner Dashboard (lean projection without full message history)
   router.get('/', async (req, res, next) => {
     try {
       const limit = Math.min(Number(req.query.limit) || 20, 50);
       const runs = await Run.find()
+        .select(
+          '_id topic difficulty title turnsUsed hintsUsed clarificationsUsed isComplete understandingLabel createdAt'
+        )
         .sort({ createdAt: -1 })
         .limit(limit)
         .lean();

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Bot,
   CheckCircle2,
@@ -32,6 +32,11 @@ export function TutorWorkspace({
 }) {
   const [answer, setAnswer] = useState('');
   const [localError, setLocalError] = useState('');
+  const messagesEndRef = useRef(null);
+
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }, [run?.messages?.length]);
 
   if (!run) return null;
 
@@ -307,6 +312,7 @@ export function TutorWorkspace({
                     </div>
                   );
                 })}
+                <div ref={messagesEndRef} />
               </div>
             )}
 
@@ -330,6 +336,11 @@ export function TutorWorkspace({
                   rows={4}
                   value={answer}
                   onChange={(e) => setAnswer(e.target.value)}
+                  onKeyDown={(e) => {
+                    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                      handleSubmit(e, false);
+                    }
+                  }}
                   disabled={submitting || isLocked}
                   placeholder="Trace low, high, mid, array[mid], and the boundary updates step by step..."
                   className="mt-1.5 w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none disabled:bg-slate-100"
