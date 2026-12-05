@@ -1,16 +1,12 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach } from 'vitest';
 import request from 'supertest';
-import mongoose from 'mongoose';
-import { MongoMemoryServer } from 'mongodb-memory-server';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 const { createApp } = require('../app');
-const Run = require('../models/Run');
+const { runStore } = require('../store/runStore');
 const { UNDERSTANDING_LABELS } = require('../config/constants');
 const { BINARY_SEARCH_REFERENCE_SOLUTION } = require('../data/problems');
-
-let mongod;
 
 const OFFICIAL_REFERENCE_ANSWER = `Initial: low = 0, high = 8.
 Iteration 1: mid = 4, array[4] = 23. 31 > 23, update low = 5.
@@ -48,18 +44,8 @@ function createMockGeminiService(responsesQueue) {
   };
 }
 
-beforeAll(async () => {
-  mongod = await MongoMemoryServer.create();
-  await mongoose.connect(mongod.getUri());
-}, 120000);
-
-afterAll(async () => {
-  await mongoose.disconnect();
-  if (mongod) await mongod.stop();
-}, 30000);
-
-beforeEach(async () => {
-  await Run.deleteMany({});
+beforeEach(() => {
+  runStore.clear();
 });
 
 describe('SocraticLab — Official Binary Search & Guardrails Suite', () => {

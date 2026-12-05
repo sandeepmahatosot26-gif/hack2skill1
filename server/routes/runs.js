@@ -1,7 +1,6 @@
 const express = require('express');
-const mongoose = require('mongoose');
 const { z } = require('zod');
-const Run = require('../models/Run');
+const { runStore } = require('../store/runStore');
 const {
   PROBLEMS,
   pickProblem,
@@ -107,36 +106,25 @@ async function completeWithRevealedSolution({
     },
   ];
 
-  const completedRun = await Run.findOneAndUpdate(
-    {
-      _id: lockedRun._id,
-      isComplete: false,
-      isProcessing: true,
-    },
-    {
-      $set: {
-        turnsUsed: currentTurn,
-        isComplete: true,
-        solutionRevealed: true,
-        referenceSolution: officialSolution || conceptExplanation,
-        isProcessing: false,
-        understandingLabel: 'Getting Started',
-        nextStep,
-        report: {
-          strengths: understandingReason,
-          knowledgeGaps:
-            'Review each step of the worked solution and practice tracing the search boundaries independently.',
-          conceptExplanation,
-        },
-      },
-      $push: {
-        messages: { $each: newMessages },
+  return runStore.updateAfterTurn(lockedRun._id, {
+    expectedTurnsUsed: lockedRun.turnsUsed,
+    setFields: {
+      turnsUsed: currentTurn,
+      isComplete: true,
+      solutionRevealed: true,
+      referenceSolution: officialSolution || conceptExplanation,
+      isProcessing: false,
+      understandingLabel: 'Getting Started',
+      nextStep,
+      report: {
+        strengths: understandingReason,
+        knowledgeGaps:
+          'Review each step of the worked solution and practice tracing the search boundaries independently.',
+        conceptExplanation,
       },
     },
-    { returnDocument: 'after' }
-  );
-
-  return completedRun;
+    newMessages,
+  });
 }
 
 function createRunsRouter(geminiService) {
@@ -221,161 +209,95 @@ function createRunsRouter(geminiService) {
     });
   });
 
-  // List recent runs for Learner Dashboard (lean projection without full message history)
-  router.get('/', async (req, res, next) => {
-    try {
-      const limit = Math.min(Number(req.query.limit) || 20, 50);
-      const runs = await Run.find()
-        .select(
-          '_id topic difficulty title turnsUsed hintsUsed clarificationsUsed isComplete understandingLabel createdAt'
-        )
-        .sort({ createdAt: -1 })
-        .limit(limit)
-        .lean();
-      res.json({ runs });
-    } catch (err) {
-      next(err);
-    }
+  // List recent runs for Learner Dashboard
+  router.get('/', (req, res) => {
+    const limit = Math.min(Number(req.query.limit) || 20, 50);
+    const runs = runStore.list(limit);
+    res.json({ runs });
   });
 
   // POST /api/runs — Create a new learning run (all counters initialized to zero)
-  router.post('/', async (req, res, next) => {
-    try {
-      const parsed = createRunSchema.safeParse(req.body || {});
-      if (!parsed.success) {
-        return res.status(400).json({
-          error: 'VALIDATION_ERROR',
-          message: parsed.error.issues[0]?.message || 'Invalid run parameters.',
-        });
-      }
-
-      const { topic, difficulty, problemId, customProblem, title } = parsed.data;
-
-      let runData;
-      if (customProblem) {
-        runData = {
-          problemId: 'custom',
-          topic: topic || 'Custom Topic',
-          difficulty: difficulty || 'Intermediate',
-          title: title || 'Custom Conceptual Challenge',
-          learningObjective: '',
-          problem: customProblem,
-          keyConcept: '',
-        };
-      } else {
-        const selected = pickProblem({ topic, difficulty, problemId });
-        runData = {
-          problemId: selected.id,
-          topic: selected.topic,
-          difficulty: selected.difficulty,
-          title: selected.title,
-          learningObjective: selected.learningObjective || '',
-          array: selected.array,
-          target: selected.target,
-          requiredSteps: selected.requiredSteps,
-          problem: selected.prompt,
-          keyConcept: selected.keyConcept,
-        };
-      }
-
-      const run = await Run.create({
-        ...runData,
-        turnsUsed: 0,
-        hintsUsed: 0,
-        clarificationsUsed: 0,
-        hints: [],
-        messages: [],
-        isComplete: false,
-        solutionRevealed: false,
-        referenceSolution: null,
-        understandingLabel: null,
-        nextStep: null,
-        report: null,
+  router.post('/', (req, res) => {
+    const parsed = createRunSchema.safeParse(req.body || {});
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: 'VALIDATION_ERROR',
+        message: parsed.error.issues[0]?.message || 'Invalid run parameters.',
       });
-
-      return res.status(201).json({
-        run,
-        evaluationStatus: buildEvaluationStatus(run),
-      });
-    } catch (err) {
-      next(err);
     }
+
+    const { topic, difficulty, problemId, customProblem, title } = parsed.data;
+
+    let runData;
+    if (customProblem) {
+      runData = {
+        problemId: 'custom',
+        topic: topic || 'Custom Topic',
+        difficulty: difficulty || 'Intermediate',
+        title: title || 'Custom Conceptual Challenge',
+        learningObjective: '',
+        problem: customProblem,
+        keyConcept: '',
+      };
+    } else {
+      const selected = pickProblem({ topic, difficulty, problemId });
+      runData = {
+        problemId: selected.id,
+        topic: selected.topic,
+        difficulty: selected.difficulty,
+        title: selected.title,
+        learningObjective: selected.learningObjective || '',
+        array: selected.array,
+        target: selected.target,
+        requiredSteps: selected.requiredSteps,
+        problem: selected.prompt,
+        keyConcept: selected.keyConcept,
+      };
+    }
+
+    const run = runStore.create(runData);
+    return res.status(201).json({
+      run,
+      evaluationStatus: buildEvaluationStatus(run),
+    });
   });
 
   // GET /api/runs/:id — Get current run status
-  router.get('/:id', async (req, res, next) => {
-    try {
-      if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
-        return res.status(400).json({
-          error: 'INVALID_RUN_ID',
-          message: 'Invalid learning run ID.',
-        });
-      }
-
-      const run = await Run.findById(req.params.id).lean();
-      if (!run) {
-        return res.status(404).json({
-          error: 'RUN_NOT_FOUND',
-          message: 'Learning run not found.',
-        });
-      }
-
-      return res.json({
-        run,
-        evaluationStatus: buildEvaluationStatus(run),
+  router.get('/:id', (req, res) => {
+    const run = runStore.getById(req.params.id);
+    if (!run) {
+      return res.status(404).json({
+        error: 'RUN_NOT_FOUND',
+        message: 'Learning run not found.',
       });
-    } catch (err) {
-      next(err);
     }
+    return res.json({
+      run,
+      evaluationStatus: buildEvaluationStatus(run),
+    });
   });
 
   // GET /api/runs/:id/status — Get evaluation readiness status
-  router.get('/:id/status', async (req, res, next) => {
-    try {
-      if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
-        return res.status(400).json({
-          error: 'INVALID_RUN_ID',
-          message: 'Invalid learning run ID.',
-        });
-      }
-
-      const run = await Run.findById(req.params.id).lean();
-      if (!run) {
-        return res.status(404).json({
-          error: 'RUN_NOT_FOUND',
-          message: 'Learning run not found.',
-        });
-      }
-
-      return res.json(buildEvaluationStatus(run));
-    } catch (err) {
-      next(err);
+  router.get('/:id/status', (req, res) => {
+    const run = runStore.getById(req.params.id);
+    if (!run) {
+      return res.status(404).json({
+        error: 'RUN_NOT_FOUND',
+        message: 'Learning run not found.',
+      });
     }
+    return res.json(buildEvaluationStatus(run));
   });
 
   // POST /api/runs/:id/show-solution — Immediately reveal official solution, count as turn, and end run
   router.post('/:id/show-solution', async (req, res, next) => {
     try {
-      if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
-        return res.status(400).json({
-          error: 'INVALID_RUN_ID',
-          message: 'Invalid learning run ID.',
-        });
-      }
-
-      const lockedRun = await Run.findOneAndUpdate(
-        {
-          _id: req.params.id,
-          isComplete: false,
-          turnsUsed: { $lt: MAX_TURNS },
-          isProcessing: { $ne: true },
-        },
-        { $set: { isProcessing: true } },
-        { returnDocument: 'after' }
-      );
+      const lockedRun = runStore.acquireLock(req.params.id, {
+        maxTurns: MAX_TURNS,
+      });
 
       if (!lockedRun) {
-        const existing = await Run.findById(req.params.id).lean();
+        const existing = runStore.getById(req.params.id);
         if (!existing) {
           return res.status(404).json({
             error: 'RUN_NOT_FOUND',
@@ -404,10 +326,7 @@ function createRunsRouter(geminiService) {
           geminiService,
         });
       } catch (err) {
-        await Run.updateOne(
-          { _id: lockedRun._id },
-          { $set: { isProcessing: false } }
-        );
+        runStore.releaseLock(lockedRun._id);
         throw err;
       }
 
@@ -423,13 +342,6 @@ function createRunsRouter(geminiService) {
   // POST /api/runs/:id/answer — Submit and analyse a learner response
   router.post('/:id/answer', async (req, res, next) => {
     try {
-      if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
-        return res.status(400).json({
-          error: 'INVALID_RUN_ID',
-          message: 'Invalid learning run ID.',
-        });
-      }
-
       const parsed = submitAnswerSchema.safeParse(req.body || {});
       if (!parsed.success) {
         return res.status(400).json({
@@ -442,24 +354,14 @@ function createRunsRouter(geminiService) {
       const trimmedAnswer = rawAnswer.trim();
       const { requestHint } = parsed.data;
 
-      // Atomically acquire processing lock only if run is incomplete, under turn limit,
-      // not already processing, and (if requesting hint) under hint limit.
-      const lockFilter = {
-        _id: req.params.id,
-        isComplete: false,
-        turnsUsed: { $lt: MAX_TURNS },
-        isProcessing: { $ne: true },
-        ...(requestHint ? { hintsUsed: { $lt: MAX_HINTS } } : {}),
-      };
-
-      const lockedRun = await Run.findOneAndUpdate(
-        lockFilter,
-        { $set: { isProcessing: true } },
-        { returnDocument: 'after' }
-      );
+      const lockedRun = runStore.acquireLock(req.params.id, {
+        maxTurns: MAX_TURNS,
+        maxHints: MAX_HINTS,
+        requireHintQuota: requestHint,
+      });
 
       if (!lockedRun) {
-        const existing = await Run.findById(req.params.id).lean();
+        const existing = runStore.getById(req.params.id);
         if (!existing) {
           return res.status(404).json({
             error: 'RUN_NOT_FOUND',
@@ -492,8 +394,6 @@ function createRunsRouter(geminiService) {
         });
       }
 
-      // Normal explicit solution request (e.g. "Show me the answer") -> reveal solution & end run
-      // Prompt injection attempts are NEVER treated as normal solution requests.
       const isPromptInjection = detectPromptInjection(trimmedAnswer);
       if (!isPromptInjection && detectExplicitSolutionRequest(trimmedAnswer)) {
         try {
@@ -518,10 +418,7 @@ function createRunsRouter(geminiService) {
             evaluationStatus: buildEvaluationStatus(completedRun),
           });
         } catch (err) {
-          await Run.updateOne(
-            { _id: lockedRun._id },
-            { $set: { isProcessing: false } }
-          );
+          runStore.releaseLock(lockedRun._id);
           throw err;
         }
       }
@@ -541,11 +438,7 @@ function createRunsRouter(geminiService) {
         const validatedAi = validateGeminiSchema(rawAi);
         enforced = validateAndEnforceResponse(validatedAi, lockedRun);
       } catch (aiErr) {
-        // Release lock without consuming any turns, hints, or clarifications
-        await Run.updateOne(
-          { _id: lockedRun._id },
-          { $set: { isProcessing: false } }
-        );
+        runStore.releaseLock(lockedRun._id);
         throw aiErr;
       }
 
@@ -577,7 +470,7 @@ function createRunsRouter(geminiService) {
         },
       ];
 
-      const updateFields = {
+      const setFields = {
         turnsUsed: currentTurn,
         clarificationsUsed: nextClarificationsUsed,
         hintsUsed: nextHintsUsed,
@@ -585,47 +478,33 @@ function createRunsRouter(geminiService) {
       };
 
       if (enforced.isComplete) {
-        updateFields.isComplete = true;
-        updateFields.understandingLabel = enforced.understandingLabel;
-        updateFields.nextStep = enforced.nextStep;
-        updateFields.report = enforced.report;
-        updateFields.solutionRevealed = Boolean(enforced.solutionRevealed);
+        setFields.isComplete = true;
+        setFields.understandingLabel = enforced.understandingLabel;
+        setFields.nextStep = enforced.nextStep;
+        setFields.report = enforced.report;
+        setFields.solutionRevealed = Boolean(enforced.solutionRevealed);
         if (enforced.referenceSolution) {
-          updateFields.referenceSolution = enforced.referenceSolution;
+          setFields.referenceSolution = enforced.referenceSolution;
         }
       }
 
-      const pushOps = {
-        messages: { $each: newMessages },
-      };
+      const newHint = isHintAction
+        ? {
+            level: nextHintsUsed,
+            text: enforced.hint,
+            turnNumber: currentTurn,
+          }
+        : null;
 
-      if (isHintAction) {
-        pushOps.hints = {
-          level: nextHintsUsed,
-          text: enforced.hint,
-          turnNumber: currentTurn,
-        };
-      }
-
-      const updatedRun = await Run.findOneAndUpdate(
-        {
-          _id: lockedRun._id,
-          isComplete: false,
-          turnsUsed: lockedRun.turnsUsed,
-          isProcessing: true,
-        },
-        {
-          $set: updateFields,
-          $push: pushOps,
-        },
-        { returnDocument: 'after' }
-      );
+      const updatedRun = runStore.updateAfterTurn(lockedRun._id, {
+        expectedTurnsUsed: lockedRun.turnsUsed,
+        setFields,
+        newMessages,
+        newHint,
+      });
 
       if (!updatedRun) {
-        await Run.updateOne(
-          { _id: lockedRun._id },
-          { $set: { isProcessing: false } }
-        );
+        runStore.releaseLock(lockedRun._id);
         return res.status(409).json({
           error: 'CONCURRENT_SUBMISSION',
           message: 'Run state changed concurrently. Please refresh and retry.',
@@ -645,25 +524,10 @@ function createRunsRouter(geminiService) {
   // POST /api/runs/:id/complete — Complete and validate the learning report
   router.post('/:id/complete', async (req, res, next) => {
     try {
-      if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
-        return res.status(400).json({
-          error: 'INVALID_RUN_ID',
-          message: 'Invalid learning run ID.',
-        });
-      }
-
-      const lockedRun = await Run.findOneAndUpdate(
-        {
-          _id: req.params.id,
-          isComplete: false,
-          isProcessing: { $ne: true },
-        },
-        { $set: { isProcessing: true } },
-        { returnDocument: 'after' }
-      );
+      const lockedRun = runStore.acquireLock(req.params.id);
 
       if (!lockedRun) {
-        const existing = await Run.findById(req.params.id).lean();
+        const existing = runStore.getById(req.params.id);
         if (!existing) {
           return res.status(404).json({
             error: 'RUN_NOT_FOUND',
@@ -690,50 +554,28 @@ function createRunsRouter(geminiService) {
         enforced = validateAndEnforceResponse(
           validatedAi,
           {
-            ...lockedRun.toObject(),
+            ...lockedRun,
             turnsUsed: MAX_TURNS - 1,
           },
           { forceCompleteWithSolution: true }
         );
       } catch (aiErr) {
-        await Run.updateOne(
-          { _id: lockedRun._id },
-          { $set: { isProcessing: false } }
-        );
+        runStore.releaseLock(lockedRun._id);
         throw aiErr;
       }
 
-      const completedRun = await Run.findOneAndUpdate(
-        {
-          _id: lockedRun._id,
-          isComplete: false,
-          isProcessing: true,
+      const completedRun = runStore.updateAfterTurn(lockedRun._id, {
+        expectedTurnsUsed: lockedRun.turnsUsed,
+        setFields: {
+          isComplete: true,
+          isProcessing: false,
+          solutionRevealed: Boolean(enforced.solutionRevealed),
+          referenceSolution: enforced.referenceSolution || null,
+          understandingLabel: enforced.understandingLabel,
+          nextStep: enforced.nextStep,
+          report: enforced.report,
         },
-        {
-          $set: {
-            isComplete: true,
-            isProcessing: false,
-            solutionRevealed: Boolean(enforced.solutionRevealed),
-            referenceSolution: enforced.referenceSolution || null,
-            understandingLabel: enforced.understandingLabel,
-            nextStep: enforced.nextStep,
-            report: enforced.report,
-          },
-        },
-        { returnDocument: 'after' }
-      );
-
-      if (!completedRun) {
-        await Run.updateOne(
-          { _id: lockedRun._id },
-          { $set: { isProcessing: false } }
-        );
-        const latest = await Run.findById(lockedRun._id).lean();
-        return res.json({
-          run: latest,
-          evaluationStatus: buildEvaluationStatus(latest),
-        });
-      }
+      });
 
       return res.json({
         run: completedRun,
